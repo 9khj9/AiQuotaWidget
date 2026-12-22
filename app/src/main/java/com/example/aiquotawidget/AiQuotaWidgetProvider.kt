@@ -6,9 +6,19 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
 import android.widget.RemoteViews
+import android.widget.Toast
 
 class AiQuotaWidgetProvider : AppWidgetProvider() {
+
+    override fun onReceive(context: Context, intent: Intent) {
+        super.onReceive(context, intent)
+        if (intent.action == ACTION_REFRESH_NOW) {
+            refreshFromSource(context, showToast = true)
+        }
+    }
 
     override fun onUpdate(
         context: Context,
@@ -19,14 +29,49 @@ class AiQuotaWidgetProvider : AppWidgetProvider() {
             updateWidget(context, appWidgetManager, widgetId)
         }
         if (QuotaCollector.getEndpointUrl(context).isNotBlank()) {
-            val pendingResult = goAsync()
-            QuotaCollector.fetchAsync(context) {
-                pendingResult.finish()
+            refreshFromSource(context, showToast = false)
+        }
+    }
+
+    private fun refreshFromSource(context: Context, showToast: Boolean) {
+        val mainHandler = Handler(Looper.getMainLooper())
+        if (QuotaCollector.getEndpointUrl(context).isBlank()) {
+            if (showToast) {
+                mainHandler.post {
+                    Toast.makeText(
+                        context,
+                        "위젯을 길게 눌러 설정에서 NAS URL을 입력하세요.",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
             }
+            return
+        }
+
+        val pendingResult = goAsync()
+        if (showToast) {
+            mainHandler.post {
+                Toast.makeText(context, "AI 사용량을 새로고침 중...", Toast.LENGTH_SHORT).show()
+            }
+        }
+        QuotaCollector.fetchAsync(context) { result ->
+            if (showToast) {
+                mainHandler.post {
+                    result.onSuccess {
+                        val stamp = QuotaCollector.getLastSync(context)
+                        Toast.makeText(context, "갱신 완료 ($stamp)", Toast.LENGTH_SHORT).show()
+                    }.onFailure { err ->
+                        Toast.makeText(context, "수집 실패: ${err.message}", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            pendingResult.finish()
         }
     }
 
     companion object {
+        const val ACTION_REFRESH_NOW = "com.example.aiquotawidget.ACTION_REFRESH_NOW"
+
         fun updateAll(context: Context) {
             val manager = AppWidgetManager.getInstance(context)
             val component = ComponentName(context, AiQuotaWidgetProvider::class.java)
@@ -54,14 +99,17 @@ class AiQuotaWidgetProvider : AppWidgetProvider() {
             )
             bindAgent(context, views, agents["gpt"], R.id.ring_gpt, R.id.name_gpt, R.id.reset_gpt)
 
-            val launchIntent = Intent(context, MainActivity::class.java)
-            val pendingIntent = PendingIntent.getActivity(
+            // Simple tap refreshes quota directly without opening the settings screen.
+            val refreshIntent = Intent(context, AiQuotaWidgetProvider::class.java).apply {
+                action = ACTION_REFRESH_NOW
+            }
+            val refreshPendingIntent = PendingIntent.getBroadcast(
                 context,
                 0,
-                launchIntent,
+                refreshIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-            views.setOnClickPendingIntent(R.id.widget_root, pendingIntent)
+            views.setOnClickPendingIntent(R.id.widget_root, refreshPendingIntent)
 
             appWidgetManager.updateAppWidget(appWidgetId, views)
         }
