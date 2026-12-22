@@ -203,7 +203,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
-                android:text="Tailscale 주소의 JSON 파일 URL을 입력하세요. 인증이 있으면 읽기 전용 계정(ID+비밀번호) 또는 토큰만 입력하세요."
+                android:text="Tailscale 주소의 http(s):// 또는 ftp:// JSON 파일 경로를 입력하세요. 인증이 있으면 아래에 읽기 전용 ID+비밀번호를 입력하세요."
                 android:textColor="@color/text_secondary"
                 android:textSize="11sp" />
 
@@ -212,7 +212,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
-                android:hint="http://100.x.x.x:8080/quota.json"
+                android:hint="ftp://100.x.x.x:21/폴더/quota.json"
                 android:importantForAutofill="no"
                 android:inputType="textUri"
                 android:singleLine="true"

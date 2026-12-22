@@ -5,6 +5,7 @@ import android.util.Base64
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.Executors
@@ -16,7 +17,12 @@ data class AgentQuotaUpdate(
 )
 
 /**
- * Fetches a continuously updated quota JSON file from a NAS over HTTP/HTTPS (e.g. Tailscale).
+ * Fetches a continuously updated quota JSON file from a NAS over HTTP/HTTPS or FTP.
+ *
+ * Supported URL examples:
+ * - http://100.x.x.x:8080/quota.json
+ * - https://nas.example.ts.net/quota.json
+ * - ftp://100.x.x.x:21/quota.json  (put read-only ID & password in the auth fields)
  *
  * Supported JSON formats:
  *
@@ -83,44 +89,76 @@ object QuotaCollector {
 
         executor.execute {
             val result = runCatching {
-                val connection = (URL(urlString).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    connectTimeout = 7000
-                    readTimeout = 7000
-                    useCaches = false
-                    setRequestProperty("Accept", "application/json")
-                    setRequestProperty("Cache-Control", "no-cache")
-                    applyAuthHeader(this, authUser, authSecret)
+                val body = if (urlString.startsWith("ftp://", ignoreCase = true)) {
+                    fetchOverFtp(urlString, authUser, authSecret)
+                } else {
+                    fetchOverHttp(urlString, authUser, authSecret)
                 }
 
-                try {
-                    val code = connection.responseCode
-                    if (code !in 200..299) {
-                        error("HTTP $code 응답 (주소 또는 인증 정보를 확인하세요)")
-                    }
-                    val body = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                    val updates = parseJson(body)
-                    if (updates.isEmpty()) {
-                        error("JSON에서 인식할 수 있는 쿼터 항목(muse/gemini/antigravity/gpt)이 없습니다.")
-                    }
-                    updates.forEach { update ->
-                        QuotaRepository.saveUsage(
-                            appContext,
-                            update.id,
-                            update.usagePercent,
-                            update.resetOverride
-                        )
-                    }
-                    val syncStamp = LocalTime.now().format(TIME_FMT)
-                    prefs(appContext).edit().putString(KEY_LAST_SYNC, syncStamp).apply()
-                    AiQuotaWidgetProvider.updateAll(appContext)
-                    updates
-                } finally {
-                    connection.disconnect()
+                val updates = parseJson(body)
+                if (updates.isEmpty()) {
+                    error("JSON에서 인식할 수 있는 쿼터 항목(muse/gemini/antigravity/gpt)이 없습니다.")
                 }
+                updates.forEach { update ->
+                    QuotaRepository.saveUsage(
+                        appContext,
+                        update.id,
+                        update.usagePercent,
+                        update.resetOverride
+                    )
+                }
+                val syncStamp = LocalTime.now().format(TIME_FMT)
+                prefs(appContext).edit().putString(KEY_LAST_SYNC, syncStamp).apply()
+                AiQuotaWidgetProvider.updateAll(appContext)
+                updates
             }
             onResult(result)
         }
+    }
+
+    private fun fetchOverHttp(urlString: String, authUser: String, authSecret: String): String {
+        val connection = (URL(urlString).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 7000
+            readTimeout = 7000
+            useCaches = false
+            setRequestProperty("Accept", "application/json")
+            setRequestProperty("Cache-Control", "no-cache")
+            applyAuthHeader(this, authUser, authSecret)
+        }
+
+        return try {
+            val code = connection.responseCode
+            if (code !in 200..299) {
+                error("HTTP $code 응답 (주소 또는 인증 정보를 확인하세요)")
+            }
+            connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun fetchOverFtp(urlString: String, authUser: String, authSecret: String): String {
+        val finalUrl = buildFtpUrlWithAuth(urlString, authUser, authSecret)
+        val connection = URL(finalUrl).openConnection().apply {
+            connectTimeout = 7000
+            readTimeout = 7000
+            useCaches = false
+        }
+        return connection.getInputStream().bufferedReader(Charsets.UTF_8).use { it.readText() }
+    }
+
+    private fun buildFtpUrlWithAuth(rawUrl: String, authUser: String, authSecret: String): String {
+        if (authUser.isBlank() || authSecret.isBlank()) return rawUrl
+        val schemePrefix = "ftp://"
+        val withoutScheme = rawUrl.substring(schemePrefix.length)
+        val authorityEnd = withoutScheme.indexOf('/').let { if (it == -1) withoutScheme.length else it }
+        val authority = withoutScheme.substring(0, authorityEnd)
+        if (authority.contains('@')) return rawUrl
+
+        val encodedUser = URLEncoder.encode(authUser, "UTF-8").replace("+", "%20")
+        val encodedPass = URLEncoder.encode(authSecret, "UTF-8").replace("+", "%20")
+        return "$schemePrefix$encodedUser:$encodedPass@$withoutScheme"
     }
 
     private fun applyAuthHeader(connection: HttpURLConnection, user: String, secret: String) {
