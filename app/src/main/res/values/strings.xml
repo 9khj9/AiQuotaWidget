@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AI 쿼터 위젯</string>
+    <string name="widget_name">AI 사용량 (4개)</string>
+    <string name="widget_description">뮤즈, 제미나이, 안티그래비티, GPT의 주간 사용량과 초기화 일정을 원형으로 표시합니다.</string>
+    <string name="widget_header_title">AI 사용량</string>
+    <string name="widget_header_hint">탭해서 조절</string>
+    <string name="main_subtitle">슬라이더를 움직이면 홈 화면 위젯의 원형 게이지에 바로 반영됩니다.</string>
+    <string name="btn_reset_sample">샘플 값으로 복원</string>
+    <string name="status_saved">위젯이 업데이트되었습니다.</string>
+</resources>

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Allows plain HTTP for local/Tailscale NAS IPs (e.g. http://100.x.x.x:8080/quota.json).
+         If your NAS serves HTTPS (recommended), change cleartextTrafficPermitted to "false". -->
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>
