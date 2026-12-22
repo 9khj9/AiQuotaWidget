@@ -6,7 +6,11 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.time.DayOfWeek
+import java.time.Duration
 import java.time.LocalTime
+import java.time.OffsetDateTime
+import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.Executors
 
@@ -19,27 +23,18 @@ data class AgentQuotaUpdate(
 /**
  * Fetches a continuously updated quota JSON file from a NAS over HTTP/HTTPS or FTP.
  *
- * Supported URL examples:
- * - http://100.x.x.x:8080/quota.json
- * - https://nas.example.ts.net/quota.json
- * - ftp://100.x.x.x:21/quota.json  (put read-only ID & password in the auth fields)
- *
- * Supported JSON formats:
- *
- * 1) Object keyed by agent id:
+ * Primary format (NAS services JSON):
  * {
- *   "muse": { "percent": 42, "resetText": "월 09:00 · D-4" },
- *   "gemini": { "used": 68, "limit": 100 },
- *   "antigravity": 88,
- *   "gpt": { "percent": 54 }
+ *   "services": [
+ *     { "name": "Muse", "reset_at": "2026-12-24T09:24:00+09:00", "used_percent": 67 },
+ *     { "name": "Gemini", "reset_at": "2026-12-29T15:13:00+09:00", "used_percent": 0 },
+ *     { "name": "Antigravity", "reset_at": "2026-12-27T13:29:06+09:00", "used_percent": 11 },
+ *     { "name": "GPT", "reset_at": "2027-01-11T20:12:00+09:00", "used_percent": 6 }
+ *   ],
+ *   "updated_at": "2026-12-22T15:17:37+09:00"
  * }
  *
- * 2) Array under "agents":
- * {
- *   "agents": [
- *     { "id": "muse", "percent": 42, "resetText": "월 09:00 · D-4" }
- *   ]
- * }
+ * Also supports legacy "agents" array and object-keyed formats.
  */
 object QuotaCollector {
     private const val PREFS_NAME = "ai_quota_prefs"
@@ -95,9 +90,11 @@ object QuotaCollector {
                     fetchOverHttp(urlString, authUser, authSecret)
                 }
 
-                val updates = parseJson(body)
+                val updates = runCatching { parseJson(body) }
+                    .getOrElse { error("JSON 파싱 오류: ${it.message}") }
+
                 if (updates.isEmpty()) {
-                    error("JSON에서 인식할 수 있는 쿼터 항목(muse/gemini/antigravity/gpt)이 없습니다.")
+                    error("JSON에서 인식할 수 있는 쿼터 항목이 없습니다.")
                 }
                 updates.forEach { update ->
                     QuotaRepository.saveUsage(
@@ -145,7 +142,11 @@ object QuotaCollector {
             readTimeout = 7000
             useCaches = false
         }
-        return connection.getInputStream().bufferedReader(Charsets.UTF_8).use { it.readText() }
+        return runCatching {
+            connection.getInputStream().bufferedReader(Charsets.UTF_8).use { it.readText() }
+        }.getOrElse { err ->
+            error("FTP 연결 실패: ${err.message ?: err.javaClass.simpleName}")
+        }
     }
 
     private fun buildFtpUrlWithAuth(rawUrl: String, authUser: String, authSecret: String): String {
@@ -172,21 +173,36 @@ object QuotaCollector {
         }
     }
 
-    internal fun parseJson(raw: String): List<AgentQuotaUpdate> {
-        val root = JSONObject(raw)
+    internal fun parseJson(raw: String, now: ZonedDateTime = ZonedDateTime.now()): List<AgentQuotaUpdate> {
+        val cleaned = raw.trimStart('\uFEFF').trim()
+        val root = JSONObject(cleaned)
         val results = mutableListOf<AgentQuotaUpdate>()
 
-        val agentsArray = root.optJSONArray("agents")
-        if (agentsArray != null) {
-            for (i in 0 until agentsArray.length()) {
-                val item = agentsArray.optJSONObject(i) ?: continue
-                val id = item.optString("id").trim().lowercase()
-                if (id.isEmpty()) continue
-                parseEntry(id, item)?.let(results::add)
+        // 1) Primary format: { "services": [ { "name": "Muse", "used_percent": 67, "reset_at": "..." } ] }
+        val servicesArray = root.optJSONArray("services")
+        if (servicesArray != null) {
+            for (i in 0 until servicesArray.length()) {
+                val item = servicesArray.optJSONObject(i) ?: continue
+                val id = normalizeAgentId(item.optString("name").ifBlank { item.optString("id") })
+                    ?: continue
+                parseEntry(id, item, now)?.let(results::add)
             }
             return results
         }
 
+        // 2) Legacy format: { "agents": [ { "id": "muse", "percent": 42, "resetText": "..." } ] }
+        val agentsArray = root.optJSONArray("agents")
+        if (agentsArray != null) {
+            for (i in 0 until agentsArray.length()) {
+                val item = agentsArray.optJSONObject(i) ?: continue
+                val id = normalizeAgentId(item.optString("id").ifBlank { item.optString("name") })
+                    ?: continue
+                parseEntry(id, item, now)?.let(results::add)
+            }
+            return results
+        }
+
+        // 3) Legacy object-keyed format: { "muse": 42, "gemini": { "used": 68, "limit": 100 } }
         val knownIds = listOf("muse", "gemini", "antigravity", "gpt")
         knownIds.forEach { id ->
             if (!root.has(id)) return@forEach
@@ -195,14 +211,25 @@ object QuotaCollector {
                 is Number -> results.add(
                     AgentQuotaUpdate(id, value.toInt().coerceIn(0, 100))
                 )
-                is JSONObject -> parseEntry(id, value)?.let(results::add)
+                is JSONObject -> parseEntry(id, value, now)?.let(results::add)
             }
         }
         return results
     }
 
-    private fun parseEntry(id: String, obj: JSONObject): AgentQuotaUpdate? {
+    private fun normalizeAgentId(raw: String): String? {
+        return when (raw.trim().lowercase()) {
+            "muse", "뮤즈" -> "muse"
+            "gemini", "제미나이" -> "gemini"
+            "antigravity", "안티그래비티" -> "antigravity"
+            "gpt", "chatgpt" -> "gpt"
+            else -> null
+        }
+    }
+
+    private fun parseEntry(id: String, obj: JSONObject, now: ZonedDateTime): AgentQuotaUpdate? {
         val percent = when {
+            obj.has("used_percent") -> obj.optDouble("used_percent", Double.NaN)
             obj.has("percent") -> obj.optDouble("percent", Double.NaN)
             obj.has("used") && obj.has("limit") -> {
                 val used = obj.optDouble("used", Double.NaN)
@@ -215,11 +242,39 @@ object QuotaCollector {
 
         val resetText = obj.optString("resetText").takeIf { it.isNotBlank() }
             ?: obj.optString("reset_text").takeIf { it.isNotBlank() }
+            ?: obj.optString("reset_at").takeIf { it.isNotBlank() }?.let { formatIsoReset(it, now) }
 
         return AgentQuotaUpdate(
             id = id,
             usagePercent = percent.toInt().coerceIn(0, 100),
             resetOverride = resetText
         )
+    }
+
+    private fun formatIsoReset(iso: String, now: ZonedDateTime): String? {
+        return runCatching {
+            val resetTime = OffsetDateTime.parse(iso.trim()).toZonedDateTime()
+            val dayLabel = when (resetTime.dayOfWeek) {
+                DayOfWeek.MONDAY -> "월"
+                DayOfWeek.TUESDAY -> "화"
+                DayOfWeek.WEDNESDAY -> "수"
+                DayOfWeek.THURSDAY -> "목"
+                DayOfWeek.FRIDAY -> "금"
+                DayOfWeek.SATURDAY -> "토"
+                DayOfWeek.SUNDAY -> "일"
+            }
+            val timeText = String.format("%02d:%02d", resetTime.hour, resetTime.minute)
+            val duration = Duration.between(now, resetTime)
+            if (duration.isNegative || duration.isZero) {
+                return@runCatching "초기화됨"
+            }
+            val hoursLeft = duration.toHours()
+            val daysLeft = hoursLeft / 24
+            if (daysLeft == 0L) {
+                "$dayLabel $timeText · ${hoursLeft}h"
+            } else {
+                "$dayLabel $timeText · D-$daysLeft"
+            }
+        }.getOrNull()
     }
 }

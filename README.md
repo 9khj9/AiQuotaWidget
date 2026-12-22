@@ -16,20 +16,16 @@
 ## 지원 JSON 형식
 ```json
 {
-  "muse": { "percent": 42, "resetText": "월 09:00 · D-4" },
-  "gemini": { "used": 68, "limit": 100 },
-  "antigravity": 88,
-  "gpt": { "percent": 54, "resetText": "일 18:00 · D-6" }
+  "services": [
+    { "name": "Muse", "reset_at": "2026-12-24T09:24:00+09:00", "used_percent": 67 },
+    { "name": "Gemini", "reset_at": "2026-12-29T15:13:00+09:00", "used_percent": 0 },
+    { "name": "Antigravity", "reset_at": "2026-12-27T13:29:06+09:00", "used_percent": 11 },
+    { "name": "GPT", "reset_at": "2027-01-11T20:12:00+09:00", "used_percent": 6 }
+  ],
+  "updated_at": "2026-12-22T15:17:37+09:00"
 }
 ```
-또는 배열 형식도 지원합니다:
-```json
-{
-  "agents": [
-    { "id": "muse", "percent": 42, "resetText": "월 09:00 · D-4" }
-  ]
-}
-```
+*(기존 `agents` 배열 형식 및 키-값 형식도 호환 지원합니다.)*
 
 ## 빌드 및 설치 방법
 1. 이 저장소를 클론합니다.
